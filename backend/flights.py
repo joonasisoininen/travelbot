@@ -95,8 +95,8 @@ async def search_all(
     # Sort globally by price
     all_flights.sort(key=lambda f: f.get("price_usd", 999_999))
 
-    # Deduplicate: drop near-identical prices from different sources
-    # (keep the one with the most special flags: hidden-city > virtual-interline > standard)
+    # Deduplicate: drop near-identical prices from different sources.
+    # Keeps the cheapest in each $10 bucket (list is already price-sorted).
     deduped: list[dict] = []
     seen_prices: set[int] = set()
     for f in all_flights:
