@@ -50,10 +50,26 @@ Keep total response under 380 words. Be specific with numbers and warm in tone."
 
 
 def get_travel_pipeline() -> dict[str, Any]:
+    minimax_key = os.environ.get("MINIMAX_API_KEY", "")
     anthropic_key = os.environ.get("ROCKETRIDE_ANTHROPIC_KEY", "")
     openai_key = os.environ.get("ROCKETRIDE_OPENAI_KEY", "")
 
-    if anthropic_key:
+    if minimax_key:
+        llm_component = {
+            "id": "llm_1",
+            "provider": "llm_openai",
+            "config": {
+                "profile": "custom",
+                "custom": {
+                    "apikey": minimax_key,
+                    "model": "MiniMax-Text-01",
+                    "modelTotalTokens": 1000000,
+                },
+                "parameters": {},
+            },
+            "control": [{"classType": "llm", "from": "agent_1"}],
+        }
+    elif anthropic_key:
         llm_component = {
             "id": "llm_1",
             "provider": "llm_anthropic",
@@ -77,7 +93,7 @@ def get_travel_pipeline() -> dict[str, Any]:
         }
     else:
         raise RuntimeError(
-            "Set ROCKETRIDE_ANTHROPIC_KEY or ROCKETRIDE_OPENAI_KEY in your .env"
+            "Set MINIMAX_API_KEY, ROCKETRIDE_ANTHROPIC_KEY, or ROCKETRIDE_OPENAI_KEY in your .env"
         )
 
     return {

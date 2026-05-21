@@ -12,13 +12,13 @@ import os
 import re
 from datetime import date, timedelta
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
-from rocketride import RocketRideClient, Question
 
 from flights import search_all, format_for_prompt
-from travel_pipeline import get_travel_pipeline
+from travel_pipeline import TRAVEL_AGENT_INSTRUCTIONS
 
 load_dotenv()
 
@@ -66,31 +66,31 @@ def _extract_travel_intent(query: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# RocketRide pipeline runner
+# MiniMax LLM call
 # ---------------------------------------------------------------------------
 
-_RR_URI = os.getenv("ROCKETRIDE_URI", "https://cloud.rocketride.ai")
-_RR_KEY = os.getenv("ROCKETRIDE_APIKEY", "")
+_MINIMAX_KEY = os.getenv("MINIMAX_API_KEY", "")
+_MINIMAX_URL = "https://api.minimaxi.chat/v1/chat/completions"
 
 
 async def run_travel_pipeline(enriched_prompt: str) -> str:
-    client = RocketRideClient(uri=_RR_URI, auth=_RR_KEY)
-    token: str | None = None
-    try:
-        await client.connect()
-        result = await client.use(pipeline=get_travel_pipeline())
-        token = result["token"]
-        question = Question()
-        question.addQuestion(enriched_prompt)
-        response = await client.chat(token=token, question=question)
-        return response["data"]["answer"].getText()
-    finally:
-        if token:
-            try:
-                await client.terminate(token)
-            except Exception:
-                pass
-        await client.disconnect()
+    if not _MINIMAX_KEY:
+        raise RuntimeError("Set MINIMAX_API_KEY in your .env")
+    payload = {
+        "model": "MiniMax-M2.5",
+        "messages": [
+            {"role": "system", "content": TRAVEL_AGENT_INSTRUCTIONS},
+            {"role": "user", "content": enriched_prompt},
+        ],
+    }
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(
+            _MINIMAX_URL,
+            headers={"Authorization": f"Bearer {_MINIMAX_KEY}", "Content-Type": "application/json"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
 
 
 # ---------------------------------------------------------------------------

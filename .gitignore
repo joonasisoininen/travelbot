@@ -1,0 +1,4 @@
+.rocketride/
+.env
+backend/__pycache__/
+bot/node_modules/
