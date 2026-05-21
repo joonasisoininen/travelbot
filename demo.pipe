@@ -1,0 +1,145 @@
+{
+  "components": [
+    {
+      "id": "chat_1",
+      "provider": "chat",
+      "config": {
+        "hideForm": true,
+        "mode": "Source",
+        "parameters": {},
+        "type": "chat"
+      },
+      "ui": {
+        "position": {
+          "x": 20,
+          "y": 200
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "agent_rocketride_1",
+      "provider": "agent_rocketride",
+      "config": {
+        "instructions": [
+          "You are TravelBot, a hyper-personal travel shopping assistant.\n\nYou will receive a message with:\n1. The user's travel request\n2. Live flight data pulled from multiple sources:\n   - Skiplagged (hidden-city deals — ⚡ tagged)\n   - Kiwi.com (virtual interlining combos — 🔀 tagged)\n   - Amadeus (standard fares)\n3. Geo-pricing estimates showing how much cheaper the same flight is when booked from another country via VPN\n\nYour job:\n- Compare all data sources and surface the single best strategy\n- If a hidden-city or virtual-interline deal exists, explain it simply\n- If geo-pricing saves >$30, mention it as a \"Pro Hack\"\n- Format for iMessage: emoji section headers, short sentences, no markdown symbols\n\nResponse structure (strict):\n✈️ Best Flight Option\n[winner from any source — price, airline, what makes it special]\n\n🔁 Runner-Up\n[second-best option from a different source/strategy]\n\n🌍 VPN Hack (only if savings ≥ $30)\n[which country to connect to, estimated savings, one-line how-to]\n\n🏨 Where to Stay\n[2 neighborhood/hotel suggestions with nightly price range]\n\n💰 Total Trip Estimate\n[flights + hotel + rough daily budget = total]\n\n💡 One Tip\n[single most actionable piece of advice for this specific trip]\n\nKeep total response under 380 words. Be specific with numbers and warm in tone."
+        ],
+        "max_waves": 5,
+        "parameters": {}
+      },
+      "input": [
+        {
+          "lane": "questions",
+          "from": "chat_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 240,
+          "y": 200
+        },
+        "measured": {
+          "width": 150,
+          "height": 86
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "llm_openai_1",
+      "provider": "llm_openai",
+      "config": {
+        "profile": "custom",
+        "custom": {
+          "apikey": "${ROCKETRIDE_MINIMAX_KEY}",
+          "model": "MiniMax-M2.5",
+          "modelTotalTokens": 1000000,
+          "base_url": "https://api.minimaxi.chat/v1"
+        },
+        "parameters": {}
+      },
+      "control": [
+        {
+          "classType": "llm",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 130,
+          "y": 380
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "memory_internal_1",
+      "provider": "memory_internal",
+      "config": {
+        "type": "memory_internal"
+      },
+      "control": [
+        {
+          "classType": "memory",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 340,
+          "y": 380
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "response_answers_1",
+      "provider": "response_answers",
+      "config": {
+        "laneName": "answers"
+      },
+      "input": [
+        {
+          "lane": "answers",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 460,
+          "y": 200
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    }
+  ],
+  "project_id": "2e31969e-290e-4e82-a26e-e986fb9af6b6",
+  "viewport": {
+    "x": 0,
+    "y": 0,
+    "zoom": 1
+  },
+  "version": 1,
+  "source": "chat_1"
+}

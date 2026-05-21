@@ -9,7 +9,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "spectrum-ts": "latest"
+    "@photon-ai/imessage-kit": "latest"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

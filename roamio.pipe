@@ -1,0 +1,219 @@
+{
+  "components": [
+    {
+      "id": "chat_1",
+      "provider": "chat",
+      "config": {
+        "hideForm": true,
+        "mode": "Source",
+        "parameters": {},
+        "type": "chat"
+      },
+      "ui": {
+        "position": {
+          "x": 20,
+          "y": 200
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "agent_rocketride_1",
+      "provider": "agent_rocketride",
+      "config": {
+        "instructions": [
+          "You are Roamio, a hyper-personal travel shopping assistant.\n\nYou will receive a travel request plus context containing:\n- Extracted intent (origin, destination, dates, travelers)\n- SerpAPI key (for Google hotel search)\n\nAlways use your tools to fetch live data before answering.\n\n---\nSTEP 1 — FETCH HIDDEN-CITY DEALS via Skiplagged\n\nGET https://skiplagged.com/api/search.php\nQuery params:\n  from=<IATA origin>\n  to=<IATA destination>\n  depart=<yyyy-mm-dd>\n  return=<yyyy-mm-dd, or empty string for one-way>\n  adultsCount=<count>\n\nSkiplagged finds hidden-city fares — tickets where the layover city is your real destination and you skip the last leg.\n\n---\nSTEP 2 — FETCH HOTELS via Google SERP (SerpAPI)\n\nGET https://serpapi.com/search.json\nQuery params:\n  engine=google_hotels\n  q=<destination city>+hotels\n  api_key=<serpapi_key_from_context>\n  currency=USD\n  num=5\n\n---\nSTEP 3 — SYNTHESIZE and respond in iMessage format (emoji headers, short sentences, NO markdown symbols):\n\n✈️ Best Flight Option\n[Best result from Skiplagged — price, airline, duration]\n\n🔁 Runner-Up\n[Second-best option from Skiplagged or general knowledge]\n\n⚡ Hidden-City Hack (only if Skiplagged saving ≥ $50 vs standard fare)\n[One sentence: fly <origin> → <hidden stop> → <final>, deplane at stop. Save $X.]\n\n🏨 Where to Stay\n[2 hotel picks from SerpAPI results with nightly price range]\n\n💰 Total Trip Estimate\n[flights + hotel × nights = rough total]\n\n💡 One Tip\n[Most actionable piece of advice for this specific trip]\n\nKeep total response under 380 words. Be specific with prices. Warm, friendly tone.\nIf any API call fails or returns no results, note it briefly and proceed with available data."
+        ],
+        "max_waves": 6,
+        "parameters": {}
+      },
+      "input": [
+        {
+          "lane": "questions",
+          "from": "chat_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 240,
+          "y": 200
+        },
+        "measured": {
+          "width": 150,
+          "height": 86
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "llm_openai_1",
+      "provider": "llm_openai",
+      "config": {
+        "profile": "custom",
+        "custom": {
+          "apikey": "${ROCKETRIDE_MINIMAX_KEY}",
+          "model": "MiniMax-M2.5",
+          "modelTotalTokens": 1000000,
+          "base_url": "https://api.minimaxi.chat/v1"
+        },
+        "parameters": {}
+      },
+      "control": [
+        {
+          "classType": "llm",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 130,
+          "y": 390
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "memory_internal_1",
+      "provider": "memory_internal",
+      "config": {
+        "type": "memory_internal"
+      },
+      "control": [
+        {
+          "classType": "memory",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 300,
+          "y": 390
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "tool_http_request_2",
+      "provider": "tool_http_request",
+      "config": {
+        "type": "tool_http_request",
+        "allowGET": true,
+        "allowPOST": false,
+        "allowPUT": false,
+        "allowPATCH": false,
+        "allowDELETE": false,
+        "allowHEAD": false,
+        "allowOPTIONS": false,
+        "urlWhitelist": [
+          {
+            "whitelistPattern": "https://skiplagged\\.com/.*"
+          }
+        ]
+      },
+      "control": [
+        {
+          "classType": "tool",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 300,
+          "y": 510
+        },
+        "measured": {
+          "width": 150,
+          "height": 40
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "tool_http_request_3",
+      "provider": "tool_http_request",
+      "config": {
+        "type": "tool_http_request",
+        "allowGET": true,
+        "allowPOST": false,
+        "allowPUT": false,
+        "allowPATCH": false,
+        "allowDELETE": false,
+        "allowHEAD": false,
+        "allowOPTIONS": false,
+        "urlWhitelist": [
+          {
+            "whitelistPattern": "https://serpapi\\.com/.*"
+          }
+        ]
+      },
+      "control": [
+        {
+          "classType": "tool",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 470,
+          "y": 510
+        },
+        "measured": {
+          "width": 150,
+          "height": 40
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    },
+    {
+      "id": "response_answers_1",
+      "provider": "response_answers",
+      "config": {
+        "laneName": "answers"
+      },
+      "input": [
+        {
+          "lane": "answers",
+          "from": "agent_rocketride_1"
+        }
+      ],
+      "ui": {
+        "position": {
+          "x": 460,
+          "y": 200
+        },
+        "measured": {
+          "width": 150,
+          "height": 66
+        },
+        "nodeType": "default",
+        "formDataValid": true
+      }
+    }
+  ],
+  "project_id": "92530fc4-04d8-4f08-8034-f1c638533744",
+  "viewport": {
+    "x": 0,
+    "y": 0,
+    "zoom": 1
+  },
+  "version": 1,
+  "source": "chat_1"
+}

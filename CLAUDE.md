@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-TravelBot is a hyper-personal travel shopping assistant built for HackWithSeattle 2026. Users text their travel request via iMessage and receive personalized flight recommendations sourced from Skiplagged (hidden-city deals) and synthesized by a RocketRide AI agent.
+TravelBot is a hyper-personal travel shopping assistant built for HackWithSeattle 2026. Users text their travel request via iMessage and receive personalized flight recommendations sourced from Skiplagged (hidden-city deals) and synthesized by a RocketRide AI agent backed by MiniMax.
 
 **Stack:**
-- `backend/` — Python FastAPI service that fetches Skiplagged data and runs the RocketRide pipeline
+- `backend/` — Python FastAPI service that fetches flight data and runs the RocketRide pipeline
 - `bot/` — TypeScript Node.js service using Photon `spectrum-ts` for iMessage integration
+- `demo.pipe` — RocketRide pipeline definition (visual editor + live request path)
 
 ## Commands
 
@@ -17,11 +18,11 @@ TravelBot is a hyper-personal travel shopping assistant built for HackWithSeattl
 cd backend && pip install -r requirements.txt
 cd bot && bun install
 
-# Run backend (port 8000)
+# Run backend (port 8000) — requires RocketRide engine running in VS Code
 cd backend && uvicorn main:app --reload --port 8000
 
 # Run bot
-cd bot && bun dev
+cd bot && bun --env-file=../.env dev
 
 # Run both together
 make dev   # uses make -j2
@@ -37,9 +38,10 @@ curl -X POST http://localhost:8000/search \
 ```
 iMessage → Photon Spectrum (bot/src/index.ts)
          → POST /search (backend/main.py)
-         → Skiplagged API (backend/skiplagged.py) — enriches prompt with real flight data
-         → RocketRide chat pipeline (backend/travel_pipeline.py)
-              agent_rocketride node + Claude (llm_anthropic) + memory
+         → Skiplagged + Kiwi + Amadeus (backend/flights.py) — parallel flight search
+         → RocketRide pipeline (demo.pipe)
+              chat_1 → agent_rocketride_1 (MiniMax-M2.5 via llm_openai_1) + memory_internal_1
+              → response_answers_1
          → synthesized recommendation
          → message.reply() back to iMessage
 ```
@@ -48,43 +50,71 @@ iMessage → Photon Spectrum (bot/src/index.ts)
 
 | File | Role |
 |------|------|
-| `backend/main.py` | FastAPI app; `POST /search` orchestrates everything |
+| `backend/main.py` | FastAPI app; connects to RocketRide at startup, `POST /search` orchestrates everything |
 | `backend/flights.py` | `search_all()` runs all three sources in parallel; `format_for_prompt()` renders context block |
 | `backend/skiplagged.py` | Source 1 — hidden-city deals via unofficial endpoint |
 | `backend/kiwi_client.py` | Source 2 — virtual interlining via Kiwi Tequila API |
 | `backend/amadeus_client.py` | Source 3 — standard fares via Amadeus Self-Service SDK |
-| `backend/travel_pipeline.py` | RocketRide pipeline dict + agent instructions |
+| `backend/travel_pipeline.py` | `TRAVEL_AGENT_INSTRUCTIONS` constant (now only used as reference; instructions live in `demo.pipe`) |
+| `demo.pipe` | RocketRide pipeline — chat → agent_rocketride → response_answers; llm_openai (MiniMax custom profile) + memory_internal via control |
 | `bot/src/index.ts` | Spectrum app; receives iMessage, calls backend, replies |
 
-## RocketRide pipeline format
+## RocketRide pipeline (demo.pipe)
 
-Pipelines are Python dicts (not `.pipe` files) passed directly to `client.use(pipeline=...)`. The pipeline has three layers:
+Pipeline structure: `chat_1` → `agent_rocketride_1` → `response_answers_1`, with `llm_openai_1` and `memory_internal_1` wired via `control`.
 
-1. **Source** — `chat` provider (receives questions via `client.chat()`)
-2. **Agent** — `agent_rocketride` with instructions + controlled sub-nodes (LLM, memory)
-3. **Response** — `response_answers` collects the agent's `answers` lane
+The `llm_openai_1` node uses `profile: "custom"` with:
+- `model: "MiniMax-M2.5"`
+- `apikey: "${ROCKETRIDE_MINIMAX_KEY}"` (substituted from `.env` by Python SDK)
+- `base_url: "https://api.minimaxi.chat/v1"` (custom field — requires patched engine, see below)
 
-Control nodes (LLM, memory, tools) attach via `"control": [{"classType": "llm"|"memory"|"tool", "from": "agent_id"}]`.
+**Engine patch 1 — `base_url` support**: `nodes/llm_openai/openai_client.py` was patched to read `base_url` from node config and pass it to `ChatOpenAI`. File:
+```
+~/Library/Application Support/Code/User/globalStorage/rocketride.rocketride/engines/server-v3.1.2--484db9c5/nodes/llm_openai/openai_client.py
+```
+Re-apply if engine updates: add `base_url = config.get('base_url') or None` and pass `base_url=base_url` to `ChatOpenAI` when set.
 
-## RocketRide client pattern
+**Engine patch 2 — MiniMax JSON fallback**: `nodes/agent_rocketride/rocketride_agent.py` was patched to handle models (like MiniMax-M2.5) that don't reliably output JSON. Without this patch, `agent_rocketride` returns `LLM error: Failed to get valid JSON response` because MiniMax outputs plain text instead of the required JSON planning format. File:
+```
+~/Library/Application Support/Code/User/globalStorage/rocketride.rocketride/engines/server-v3.1.2--484db9c5/nodes/agent_rocketride/rocketride_agent.py
+```
+Two changes (search for these lines to re-apply):
+1. In `_run()`, the `except Exception as exc` handler: change `return f'LLM error: {exc}', trace` → `break` (falls through to synthesis)
+2. In `_synthesize()`, `q.role = ...` line: change `'You are a helpful assistant.'` → `self._instructions[0] if self._instructions else 'You are a helpful assistant.'`
+
+## RocketRide client pattern (current)
 
 ```python
-from rocketride import RocketRideClient, Question
-from travel_pipeline import get_travel_pipeline
+from contextlib import asynccontextmanager
+from rocketride import RocketRideClient
+from rocketride.schema import Question
 
-client = RocketRideClient(uri=ROCKETRIDE_URI, auth=ROCKETRIDE_APIKEY)
-await client.connect()
-result = await client.use(pipeline=get_travel_pipeline())
-token = result["token"]
+_rr_client: RocketRideClient | None = None
+_rr_token: str | None = None
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _rr_client, _rr_token
+    _rr_client = RocketRideClient()  # reads ROCKETRIDE_URI + ROCKETRIDE_APIKEY from .env
+    await _rr_client.connect()
+    result = await _rr_client.use(filepath="../demo.pipe", use_existing=True)
+    _rr_token = result["token"]
+    yield
+    await _rr_client.disconnect()
+
+# Per-request call:
 question = Question()
-question.addQuestion("your prompt here")
-response = await client.chat(token=token, question=question)
-answer = response["data"]["answer"].getText()
-
-await client.terminate(token)
-await client.disconnect()
+question.addQuestion(user_query)
+question.addContext(flight_data_text)
+question.addContext(intent_text)
+response = await _rr_client.chat(token=_rr_token, question=question)
+answer = response["answers"][0]
 ```
+
+**Critical rules:**
+- `response["answers"][0]` — correct. NOT `response["data"]["answer"].getText()`
+- Start pipeline ONCE at startup with `use_existing=True`; reuse `_rr_token` per request
+- `filepath` is relative to CWD when uvicorn starts (`backend/`), so `"../demo.pipe"`
 
 ## Photon Spectrum pattern
 
@@ -102,15 +132,23 @@ for await (const [space, message] of app.messages) {
 }
 ```
 
-`terminal` provider mirrors iMessage locally — use it for development without needing iMessage credentials.
+**iMessage status**: The bot currently fails with `SpectrumCloudError: iMessage is not enabled for this project`. The Photon dashboard iMessage toggle is ON but the API returns 403. This is an unresolved Photon routing issue. Use `terminal` provider for local dev testing.
 
 ## Environment setup
 
-Copy `.env.example` to `.env` in the repo root. The backend reads it via `python-dotenv`. The bot reads it as shell environment variables (set them before running or use a `.env` loader).
+`.env` lives at repo root. The backend reads it via `python-dotenv`; the bot reads it via `bun --env-file=../.env`.
 
-Required:
-- `ROCKETRIDE_APIKEY` + at least one LLM key (`ROCKETRIDE_ANTHROPIC_KEY` preferred)
-- `PROJECT_ID` + `PROJECT_SECRET` from [app.photon.codes](https://app.photon.codes) (promo: `HACKWITHPHOTON`)
+Required vars:
+```
+ROCKETRIDE_URI=http://localhost:5565
+ROCKETRIDE_APIKEY=localdev123
+ROCKETRIDE_MINIMAX_KEY=<minimax api key>   # used for ${ROCKETRIDE_MINIMAX_KEY} substitution in demo.pipe
+MINIMAX_API_KEY=<same value>               # legacy, kept for reference
+PROJECT_ID=<photon project id>
+PROJECT_SECRET=<photon project secret>
+```
+
+RocketRide engine must be running (VS Code extension, connected, port 5565).
 
 ## Flight sources
 
@@ -121,24 +159,24 @@ All three sources are queried in parallel via `asyncio.gather` in `flights.py`. 
 {
     "source": "skiplagged" | "kiwi" | "amadeus",
     "price_usd": float,
-    "airlines": str,           # comma-separated carrier codes/names
+    "airlines": str,
     "duration_min": int,
-    "depart": str,             # ISO datetime or time string
+    "depart": str,
     "arrive": str,
     "stops": int,
-    "is_hidden_city": bool,    # Skiplagged only
-    "is_virtual_interline": bool,  # Kiwi only
-    "deep_link": str,          # booking URL when available
+    "is_hidden_city": bool,
+    "is_virtual_interline": bool,
+    "deep_link": str,
 }
 ```
 
-**Geo-pricing**: After aggregation, `flights.py` appends estimated savings for India, Turkey, Indonesia, Mexico — based on published airline geo-pricing research (5–18% savings typical). These are transparent estimates, not live queries; users need a VPN to actually book at those prices.
+**Geo-pricing**: `flights.py` appends estimated savings for India, Turkey, Indonesia, Mexico (5–18%). Transparent estimates; users need a VPN to book at those prices.
 
-**Amadeus test env**: The free dev tier returns cached/synthetic flight data, not live prices. Good enough for demo. Upgrade to production in the Amadeus dashboard for real data.
+**Amadeus test env**: Free dev tier returns synthetic data. Upgrade to production in Amadeus dashboard for real prices.
 
-**Kiwi API key**: Register free at tequila.kiwi.com. The `apikey` goes in the `apikey` request header (not `Authorization`). Date format is `dd/mm/yyyy`.
+**Kiwi API key**: Register at tequila.kiwi.com. Key goes in `apikey` header (not `Authorization`). Date format `dd/mm/yyyy`.
 
-**Skiplagged**: Unofficial endpoint — silently fails if they change the schema. Update field names in `skiplagged.py:search_flights()` if needed.
+**Skiplagged**: Unofficial endpoint — silently fails if schema changes.
 
 <!-- ROCKETRIDE:BEGIN -->
 

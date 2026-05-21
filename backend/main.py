@@ -1,9 +1,10 @@
 """
-TravelBot FastAPI backend.
+Roamio FastAPI backend.
 
-Receives a travel query from the Spectrum bot, fetches flight data from
-Skiplagged + Kiwi + Amadeus in parallel, enriches the question with that data,
-then runs the RocketRide agent pipeline (demo.pipe) for synthesis.
+Receives a travel query from the Spectrum bot, enriches it with parsed intent
+and API keys, then runs the RocketRide agent pipeline (roamio.pipe) for
+synthesis. The agent fetches live flight data from Kiwi.com, Skiplagged, and
+Google SERP directly via its tool_http_request nodes.
 
 Run: uvicorn main:app --reload --port 8000
 """
@@ -23,8 +24,6 @@ from pydantic import BaseModel
 from rocketride import RocketRideClient
 from rocketride.schema import Question
 
-from flights import search_all, format_for_prompt
-
 load_dotenv()
 
 _rr_client: RocketRideClient | None = None
@@ -42,7 +41,7 @@ async def lifespan(app: FastAPI):
     global _rr_client, _rr_token
     _rr_client = RocketRideClient()  # reads ROCKETRIDE_URI + ROCKETRIDE_APIKEY from .env
     await _rr_client.connect()
-    result = await _rr_client.use(filepath="../demo.pipe", use_existing=True)
+    result = await _rr_client.use(filepath="../roamio.pipe", use_existing=True)
     _rr_token = result["token"]
     print(f"[rocketride] pipeline ready, token={_rr_token}")
     yield
@@ -65,8 +64,6 @@ class SearchRequest(BaseModel):
 
 class SearchResponse(BaseModel):
     answer: str
-    flights_found: int = 0
-    sources: list[str] = []
 
 
 # ---------------------------------------------------------------------------
@@ -110,21 +107,30 @@ def _extract_travel_intent(query: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-async def run_travel_pipeline(query: str, flight_data_text: str, intent_text: str) -> str:
+async def run_travel_pipeline(query: str, intent_text: str) -> str:
     if _rr_client is None or _rr_token is None:
         raise RuntimeError("RocketRide pipeline not initialized")
 
+    kiwi_key = os.getenv("ROCKETRIDE_KIWI_APIKEY", "")
+    serp_key = os.getenv("ROCKETRIDE_SERPAPI_KEY", "")
+
     question = Question()
     question.addQuestion(query)
-    question.addContext(flight_data_text)
     question.addContext(intent_text)
+    if kiwi_key:
+        question.addContext(f"Kiwi API key (for Tequila API header 'apikey'): {kiwi_key}")
+    if serp_key:
+        question.addContext(f"SerpAPI key (for 'api_key' query param): {serp_key}")
 
     response = await _rr_client.chat(token=_rr_token, question=question)
 
     if "answers" not in response or not response["answers"]:
         raise RuntimeError("No answer returned from RocketRide pipeline")
 
-    return response["answers"][0]
+    answer = response["answers"][0]
+    # Strip <think>...</think> blocks emitted by reasoning models (e.g. MiniMax)
+    answer = re.sub(r'<think>.*?</think>', '', answer, flags=re.DOTALL).strip()
+    return answer
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +181,7 @@ async def webhook(request: Request):
 
     query = msg["content"].get("text", "").strip()
     sender = msg.get("sender", {}).get("id", "user")
-    chat_id = space.get("id") or space.get("chatGuid") or sender
+    chat_id = space.get("chatGuid") or space.get("id") or sender
 
     if not query:
         return Response(status_code=200)
@@ -189,23 +195,14 @@ async def _handle_webhook_message(query: str, sender: str, chat_id: str):
     import httpx
     try:
         intent = _extract_travel_intent(query)
-        flight_data = await search_all(
-            origin=intent["origin"],
-            destination=intent["destination"],
-            depart_date=intent["depart"],
-            return_date=intent["return_date"],
-            adults=intent["adults"],
+        intent_text = (
+            f"origin={intent['origin']}, destination={intent.get('destination', '?')}, "
+            f"depart={intent['depart']}, return={intent['return_date']}, travelers={intent['adults']}"
         )
-        answer = await run_travel_pipeline(
-            query,
-            format_for_prompt(flight_data),
-            f"origin={intent['origin']}, destination={intent.get('destination','?')}, "
-            f"depart={intent['depart']}, return={intent['return_date']}, travelers={intent['adults']}",
-        )
-        footer = f"\n\n📊 Searched {flight_data.total_found} flight options" if flight_data.total_found > 0 else ""
+        answer = await run_travel_pipeline(query, intent_text)
         print(f"[webhook] sending reply to {chat_id}")
         async with httpx.AsyncClient(timeout=10) as client:
-            r = await client.post(f"{_BOT_URL}/send", json={"chatId": chat_id, "text": answer + footer})
+            r = await client.post(f"{_BOT_URL}/send", json={"chatId": chat_id, "text": answer})
             print(f"[webhook] bot /send → {r.status_code} {r.text[:120]}")
     except Exception as exc:
         print(f"[webhook] error handling message: {exc}")
@@ -225,16 +222,6 @@ async def search(req: SearchRequest):
         raise HTTPException(status_code=400, detail="query is required")
 
     intent = _extract_travel_intent(req.query)
-
-    flight_data = await search_all(
-        origin=intent["origin"],
-        destination=intent["destination"],
-        depart_date=intent["depart"],
-        return_date=intent["return_date"],
-        adults=intent["adults"],
-    )
-
-    flight_data_text = format_for_prompt(flight_data)
     intent_text = (
         f"Extracted intent: origin={intent['origin']}, "
         f"destination={intent.get('destination', 'unspecified')}, "
@@ -243,12 +230,8 @@ async def search(req: SearchRequest):
     )
 
     try:
-        answer = await run_travel_pipeline(req.query, flight_data_text, intent_text)
+        answer = await run_travel_pipeline(req.query, intent_text)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Pipeline error: {exc}") from exc
 
-    return SearchResponse(
-        answer=answer,
-        flights_found=flight_data.total_found,
-        sources=flight_data.sources,
-    )
+    return SearchResponse(answer=answer)
